@@ -13,7 +13,7 @@ from bosch_thermostat_client.exceptions import (
     DeviceException,
     FailedAuthException,
 )
-from bosch_thermostat_client.pointtapi import PoinTTAPIClient
+from bosch_thermostat_client.pointtapi import PoinTTAPIClient, PoinTTAPIForbiddenError
 from bosch_thermostat_client.pointtapi.client import (
     POINTTAPI_BASE_URL,
     POINTTAPI_BULK_URL,
@@ -54,6 +54,10 @@ class TestURL:
         assert c._url("/gateway/DateTime") == c._url("gateway/DateTime")
         assert c._url("/gateway/DateTime").endswith("123/resource/gateway/DateTime")
 
+    def test_absolute_url_stays_on_the_gateway(self):
+        c, _, _ = _client()
+        assert c._url("https://other.example/x").startswith(c._base)
+
 
 class TestGet:
     @pytest.mark.asyncio
@@ -77,11 +81,18 @@ class TestGet:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", [401, 403])
-    async def test_auth_failure_raises_failed_auth(self, status):
-        c, _, _ = _client(_resp(status=status))
+    async def test_401_raises_failed_auth(self):
+        c, _, _ = _client(_resp(status=401))
         with pytest.raises(FailedAuthException):
             await c.get("/gateway")
+
+    @pytest.mark.asyncio
+    async def test_403_raises_forbidden_device_exception(self):
+        c, _, _ = _client(_resp(status=403))
+        with pytest.raises(PoinTTAPIForbiddenError) as info:
+            await c.get("/system/sensors")
+        assert isinstance(info.value, DeviceException)
+        assert not isinstance(info.value, FailedAuthException)
 
     def test_failed_auth_is_not_a_device_exception(self):
         # Consumers retry on DeviceException; an auth failure must reach them.
@@ -189,7 +200,7 @@ class TestBulk:
             {
                 "resourcePath": "/forbidden",
                 "serverStatus": 403,
-                "gatewayResponse": None,
+                "gatewayResponse": {"status": 200, "payload": {"value": "x"}},
             },
             {
                 "resourcePath": "/broken",

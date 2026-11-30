@@ -1,15 +1,16 @@
 """HTTP client for the Bosch POINTTAPI cloud JSON API (CT200, EasyControl).
 
-Authentication failures (HTTP 401/403) raise FailedAuthException, so a
-consumer can ask the user to log in again. Every other failure raises a
-DeviceException: DeviceConnectionError when no response arrived.
+HTTP 401 raises FailedAuthException, so a consumer can ask the user to log in
+again. HTTP 403 raises PoinTTAPIForbiddenError, a DeviceException: some
+sub-resources answer 403 while the token is fine, so the consumer decides what
+a 403 means (on /gateway: the account lost the gateway). Every other failure
+raises a DeviceException: DeviceConnectionError when no response arrived.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from urllib.parse import urljoin
 
 import aiohttp
 
@@ -20,6 +21,11 @@ from bosch_thermostat_client.exceptions import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class PoinTTAPIForbiddenError(DeviceException):
+    """HTTP 403: the token is accepted, but this resource is not allowed."""
+
 
 POINTTAPI_API_ROOT = "https://pointt-api.bosch-thermotechnology.com/pointt-api/api/v1/"
 POINTTAPI_BASE_URL = f"{POINTTAPI_API_ROOT}gateways/"
@@ -44,9 +50,12 @@ async def _request(session, method: str, url: str, what: str, token: str, **kwar
         async with session.request(
             method, url, headers=headers, timeout=TIMEOUT, **kwargs
         ) as resp:
-            if resp.status in (401, 403):
-                _LOGGER.debug("POINTTAPI %s: HTTP %s", what, resp.status)
-                raise FailedAuthException(f"POINTTAPI {what}: HTTP {resp.status}")
+            if resp.status == 401:
+                _LOGGER.debug("POINTTAPI %s: HTTP 401", what)
+                raise FailedAuthException(f"POINTTAPI {what}: HTTP 401")
+            if resp.status == 403:
+                _LOGGER.debug("POINTTAPI %s: HTTP 403", what)
+                raise PoinTTAPIForbiddenError(f"POINTTAPI {what}: HTTP 403")
             if resp.content_type and APP_JSON in resp.content_type:
                 body = await resp.json()
             else:
@@ -94,7 +103,9 @@ class PoinTTAPIClient:
         return self._device_id
 
     def _url(self, uri: str) -> str:
-        return urljoin(self._base, uri.lstrip("/"))
+        # A plain join keeps every path on this gateway; urljoin would follow
+        # an absolute URL to another host.
+        return f"{self._base}{uri.lstrip('/')}"
 
     async def get(self, uri: str):
         """GET one resource path; returns parsed JSON, or text."""
