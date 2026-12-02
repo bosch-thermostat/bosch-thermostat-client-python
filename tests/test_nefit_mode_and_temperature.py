@@ -25,6 +25,8 @@ USERMODE = f"{HC1}/usermode"
 MANUAL_SETPOINT = f"{HC1}/temperatureRoomManual"
 OVERRIDE_TEMP = f"{HC1}/manualTempOverride/temperature"
 OVERRIDE_STATUS = f"{HC1}/manualTempOverride/status"
+SETPOINT = f"{HC1}/temperatureRoomSetpoint"
+PROGRAM_SETPOINT = 22.0
 
 
 class FakeNefit:
@@ -36,7 +38,7 @@ class FakeNefit:
         self.values = {
             USERMODE: usermode,
             MANUAL_SETPOINT: 22.0,
-            f"{HC1}/temperatureRoomSetpoint": 22.0,
+            SETPOINT: PROGRAM_SETPOINT,
             OVERRIDE_TEMP: 23.0,
             OVERRIDE_STATUS: "off",
             f"{HC1}/roomtemperature": "21.50",
@@ -59,6 +61,11 @@ class FakeNefit:
         if path in self.reject:
             return None
         self.values[path] = value
+        # The setpoint the thermostat reports follows the mode.
+        if self.values[USERMODE] == "manual":
+            self.values[SETPOINT] = self.values[MANUAL_SETPOINT]
+        elif path == USERMODE:
+            self.values[SETPOINT] = PROGRAM_SETPOINT
         return True
 
 
@@ -167,3 +174,18 @@ async def test_rejected_temperature_does_not_enable_override():
 
     assert await circuit.set_temperature(17.0) is False
     assert connector.puts == [(OVERRIDE_TEMP, 17.0)]
+
+
+@pytest.mark.asyncio
+async def test_setpoint_is_read_again_after_a_mode_change():
+    """Both modes read temperatureRoomSetpoint, but its value depends on the mode."""
+    connector = FakeNefit(usermode="manual")
+    circuit = await make_circuit(connector)
+    await circuit.set_temperature(21.5)
+    assert circuit.target_temperature == 21.5
+
+    assert await circuit.set_ha_mode("auto") == 1
+    assert circuit.target_temperature == PROGRAM_SETPOINT
+
+    assert await circuit.set_ha_mode("heat") == 1
+    assert circuit.target_temperature == 21.5

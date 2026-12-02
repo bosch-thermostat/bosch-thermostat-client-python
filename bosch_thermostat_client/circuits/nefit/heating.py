@@ -66,11 +66,10 @@ class NefitHeatingCircuit(NefitCircuit):
         """Helper to fetch new temp. attribute if operation mode was changed."""
         different_mode = new_mode != old_mode
         try:
-            if (
-                different_mode
-                and old_setpoint != self._temp_setpoint
-                and self._op_mode.is_auto
-            ):
+            # Manual and clock mode read the same setpoint
+            # (temperatureRoomSetpoint), but its value changes with the mode:
+            # the manual setpoint in manual, the program's one in clock mode.
+            if different_mode and self._temp_setpoint:
                 result = await self._connector.get(self._data[self._temp_setpoint][URI])
                 self.process_results(result, self._temp_setpoint)
         except DeviceException as err:
