@@ -1,5 +1,6 @@
 import logging
 from .base import NefitCircuit
+from ..circuit import put_rejected
 from bosch_thermostat_client.const import RESULT, VALUE, URI, ON, WRITE
 from bosch_thermostat_client.const.nefit import MANUAL_OVERRIDE, MANUAL_STATUS
 from bosch_thermostat_client.exceptions import DeviceException
@@ -46,14 +47,25 @@ class NefitHeatingCircuit(NefitCircuit):
             )
             return False
         result = await self._connector.put(target_uri, temperature)
-        if result and manual_override:
-            result = await self._connector.put(manual_override, ON)
         _LOGGER.debug("Set temperature for %s with result %s", self.name, result)
-        if not result:
+        if put_rejected(result):
             _LOGGER.warning(
                 "Gateway did not confirm temperature %s for %s", temperature, self.name
             )
             return False
+        if manual_override:
+            result = await self._connector.put(manual_override, ON)
+            if put_rejected(result):
+                # The override temperature is stored on the thermostat, but
+                # the override is not active, so it still follows its program.
+                _LOGGER.warning(
+                    "Gateway accepted override temperature %s for %s but did not "
+                    "confirm switching the override on; the program setpoint "
+                    "stays in effect",
+                    temperature,
+                    self.name,
+                )
+                return False
         if self._temp_setpoint:
             self._data[self._temp_setpoint][RESULT][VALUE] = temperature
         return True

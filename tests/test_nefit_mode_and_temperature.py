@@ -163,7 +163,8 @@ async def test_rejected_override_status_fails(caplog):
     connector.reject.add(OVERRIDE_STATUS)
 
     assert await circuit.set_temperature(17.0) is False
-    assert "did not confirm" in caplog.text
+    assert connector.puts == [(OVERRIDE_TEMP, 17.0), (OVERRIDE_STATUS, "on")]
+    assert "did not confirm switching the override on" in caplog.text
 
 
 @pytest.mark.asyncio

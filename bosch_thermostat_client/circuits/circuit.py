@@ -38,6 +38,17 @@ from bosch_thermostat_client.operation_mode import OperationModeHelper
 _LOGGER = logging.getLogger(__name__)
 
 
+def put_rejected(result) -> bool:
+    """Tell whether a connector reported a PUT as rejected.
+
+    Connectors signal a rejected or unanswered PUT with None (or False). The
+    HTTP connector returns the response body instead, which is empty when a
+    gateway answers a successful write with 200 rather than 204, so a falsy
+    result alone is not a rejection.
+    """
+    return result is None or result is False
+
+
 class BasicCircuit(BoschSingleEntity):
     def __init__(self, connector, attr_id, db, _type, bus_type, **kwargs):
         """Basic circuit init."""
@@ -195,7 +206,7 @@ class Circuit(BasicCircuit):
                 self._op_mode.current_mode,
             )
         result = await self._connector.put(self._op_mode.uri, new_mode)
-        if not result:
+        if put_rejected(result):
             _LOGGER.warning(
                 "Gateway did not confirm operation mode %s for %s", new_mode, self.name
             )
