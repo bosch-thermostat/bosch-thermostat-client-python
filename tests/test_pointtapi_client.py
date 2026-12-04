@@ -58,6 +58,14 @@ class TestURL:
         c, _, _ = _client()
         assert c._url("https://other.example/x").startswith(c._base)
 
+    @pytest.mark.parametrize(
+        "uri", ["../../456/resource/x", "/%2e%2e/456", "a/./b", "a/%2E%2E/%2e%2e/x"]
+    )
+    def test_dot_segments_are_refused(self, uri):
+        c, _, _ = _client()
+        with pytest.raises(DeviceException, match="leaves the gateway"):
+            c._url(uri)
+
 
 class TestGet:
     @pytest.mark.asyncio

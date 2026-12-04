@@ -131,15 +131,14 @@ def extract_code_from_callback_url(url: str | None, state: str) -> str | None:
 
 
 def _tokens(out: dict, refresh_token: str | None = None) -> dict[str, Any]:
-    """Build the token dict; raise DeviceException on a non-numeric expires_in."""
+    """Build the token dict; raise DeviceException on an unusable expires_in."""
     expires_in = out.get("expires_in", 3600)
     try:
-        seconds = float(expires_in)
-    except (TypeError, ValueError):
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=float(expires_in))
+    except (TypeError, ValueError, OverflowError):
         raise DeviceException(
-            f"POINTTAPI token reply: expires_in is not a number: {expires_in!r}"
+            f"POINTTAPI token reply: expires_in is not a usable number: {expires_in!r}"
         ) from None
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=seconds)
     return {
         "access_token": out["access_token"],
         "refresh_token": out.get("refresh_token") or refresh_token,
@@ -199,8 +198,8 @@ async def refresh_access_token(session, refresh_token: str) -> dict[str, Any]:
 
     Raises FailedAuthException when the refresh token is refused (HTTP 400 or
     401): the user has to log in again. Raises DeviceException on a server
-    error or an unreadable reply (expires_in not a number included) and
-    DeviceConnectionError on a network error: worth retrying.
+    error or an unreadable reply (no access_token, or an unusable expires_in,
+    included) and DeviceConnectionError on a network error: worth retrying.
     """
     data = {
         "grant_type": "refresh_token",
@@ -215,9 +214,7 @@ async def refresh_access_token(session, refresh_token: str) -> dict[str, Any]:
     if status != 200:
         raise DeviceException(f"POINTTAPI token refresh failed: HTTP {status}")
     if not isinstance(out, dict) or "access_token" not in out:
-        raise FailedAuthException(
-            "Token refresh response invalid. Please log in again."
-        )
+        raise DeviceException("POINTTAPI token refresh reply has no access_token")
     return _tokens(out, refresh_token)
 
 
@@ -280,10 +277,17 @@ class PoinTTAPIAuth:
             # Another caller may have refreshed, or failed to, while this one waited.
             if self._valid():
                 return self._access_token
+            # A waiter behind a refused refresh finds the token dropped.
+            if not self._refresh_token:
+                raise FailedAuthException("No refresh token. Please log in again.")
             if self._refresh_error and time.monotonic() < self._retry_at:
                 return self._current_or_raise(self._refresh_error)
             try:
                 tokens = await refresh_access_token(self._session, self._refresh_token)
+            except FailedAuthException:
+                # Refused: never send this token again.
+                self._refresh_token = None
+                raise
             except DeviceException as err:
                 self._refresh_error = err
                 self._retry_at = time.monotonic() + REFRESH_RETRY_SECONDS
@@ -301,4 +305,6 @@ class PoinTTAPIAuth:
         if self._access_token and not is_token_expired(self._expires_at, 0):
             _LOGGER.info("POINTTAPI token refresh failed; current token still valid")
             return self._access_token
-        raise err
+        # The same instance is raised to every caller in the window; drop the
+        # frames each raise would add to it.
+        raise err.with_traceback(None)

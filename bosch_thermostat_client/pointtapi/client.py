@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.parse
 
 import aiohttp
 
@@ -103,9 +104,13 @@ class PoinTTAPIClient:
         return self._device_id
 
     def _url(self, uri: str) -> str:
-        # A plain join keeps every path on this gateway; urljoin would follow
-        # an absolute URL to another host.
-        return f"{self._base}{uri.lstrip('/')}"
+        # A plain join keeps an absolute URL on this gateway (urljoin would
+        # follow it to another host). The URL parser resolves dot segments,
+        # %2e%2e too, before sending, so those are refused.
+        path = uri.lstrip("/")
+        if any(s in (".", "..") for s in urllib.parse.unquote(path).split("/")):
+            raise DeviceException(f"POINTTAPI: path leaves the gateway: {uri}")
+        return f"{self._base}{path}"
 
     async def get(self, uri: str):
         """GET one resource path; returns parsed JSON, or text."""

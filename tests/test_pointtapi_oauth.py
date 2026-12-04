@@ -205,8 +205,8 @@ class TestRefresh:
             await refresh_access_token(session, "rt")
 
     @pytest.mark.asyncio
-    async def test_missing_access_token_raises_failed_auth(self):
-        with pytest.raises(FailedAuthException):
+    async def test_missing_access_token_raises_device_exception(self):
+        with pytest.raises(DeviceException, match="access_token"):
             await refresh_access_token(_session(200, {"expires_in": 3600}), "rt")
 
     @pytest.mark.asyncio
@@ -236,7 +236,9 @@ class TestRefresh:
         assert abs(left - float(expires_in)) < 5
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("expires_in", [None, "soon", [3600]])
+    @pytest.mark.parametrize(
+        "expires_in", [None, "soon", [3600], float("nan"), float("inf"), 1e15]
+    )
     async def test_non_numeric_expires_in_raises_device_exception(self, expires_in):
         with pytest.raises(DeviceException, match="expires_in"):
             await refresh_access_token(
@@ -404,3 +406,32 @@ class TestConcurrentRefresh:
         clock[0] += oauth.REFRESH_RETRY_SECONDS + 1
         await auth.async_get_access_token()
         assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_concurrent_callers_against_a_refusal_send_one_refresh(self):
+        session, calls = _slow_session(400)
+        auth = self._auth(session, _iso(seconds=-10))
+        results = await asyncio.gather(
+            *(auth.async_get_access_token() for _ in range(10)), return_exceptions=True
+        )
+        assert all(isinstance(r, FailedAuthException) for r in results)
+        assert len(calls) == 1
+        with pytest.raises(FailedAuthException):
+            await auth.async_get_access_token()
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_shared_error_traceback_does_not_grow(self):
+        session, _ = _slow_session(503)
+        auth = self._auth(session, _iso(seconds=-10))
+        errors = []
+        for _ in range(20):
+            try:
+                await auth.async_get_access_token()
+            except DeviceException as err:
+                errors.append(err)
+        assert len({id(e) for e in errors}) == 1
+        depth, tb = 0, errors[-1].__traceback__
+        while tb:
+            depth, tb = depth + 1, tb.tb_next
+        assert depth < 10
