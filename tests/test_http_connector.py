@@ -72,3 +72,22 @@ async def test_request_forbidden():
             server.send_response(request, status=403)
             with pytest.raises(DeviceException): # Connector wraps ResponseException in DeviceException
                 await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, expected", [(204, True), (200, "")])
+async def test_put_without_content(status, expected):
+    """A write answered without a body is not None, whatever the status."""
+    async with GatewayTestServer() as server:
+        async with ClientSession() as session:
+            loop = asyncio.get_event_loop()
+            gtw_host = str(server.host) + ":" + str(server.port)
+            encryption = MagicMock()
+            encryption.encrypt = lambda x: x
+            httpConnector = HttpConnector(gtw_host, encryption, loop=session)
+            uri = "/heatingCircuits/hc1/operationMode"
+            task = loop.create_task(httpConnector.put(uri, "manual"))
+            request = await server.receive_request()
+            assert request.method == "PUT"
+            server.send_response(request, status=status)
+            assert await task == expected

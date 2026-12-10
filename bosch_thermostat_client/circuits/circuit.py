@@ -38,6 +38,17 @@ from bosch_thermostat_client.operation_mode import OperationModeHelper
 _LOGGER = logging.getLogger(__name__)
 
 
+def put_rejected(result) -> bool:
+    """Tell whether a connector reported a PUT as rejected.
+
+    Connectors signal a rejected or unanswered PUT with None (or False). The
+    HTTP connector returns the response body instead, which is empty when a
+    gateway answers a successful write with 200 rather than 204, so a falsy
+    result alone is not a rejection.
+    """
+    return result is None or result is False
+
+
 class BasicCircuit(BoschSingleEntity):
     def __init__(self, connector, attr_id, db, _type, bus_type, **kwargs):
         """Basic circuit init."""
@@ -153,20 +164,55 @@ class Circuit(BasicCircuit):
         val = await self._connector.put(uri, value)
         return val
 
+    async def _refresh_operation_mode(self) -> None:
+        """Read the operation mode back from the gateway.
+
+        The cached mode is only as fresh as the last successful poll. It goes
+        stale when a poll failed or the mode was changed elsewhere (e.g. from
+        the manufacturer's app), so it must not be trusted to skip a write.
+        """
+        if not self._op_mode.uri:
+            return
+        try:
+            result = await self._connector.get(self._op_mode.uri)
+        except DeviceConnectionError:
+            raise
+        except DeviceException as err:
+            _LOGGER.debug("Can't read operation mode of %s back: %s", self.name, err)
+            return
+        if result and VALUE in result:
+            self._op_mode.set_new_operation_mode(result[VALUE])
+
     async def set_operation_mode(self, new_mode):
-        """Set operation_mode of Heating Circuit."""
-        if self._op_mode.current_mode == new_mode:
-            _LOGGER.warning("Trying to set mode which is already set %s", new_mode)
+        """Set operation_mode of Heating Circuit.
+
+        Return the new mode once the gateway accepted it, None otherwise.
+        """
+        if new_mode not in self._op_mode.available_modes:
+            _LOGGER.warning(
+                "You wanted to set %s, but it is not allowed %s",
+                new_mode,
+                self._op_mode.available_modes,
+            )
             return None
-        if new_mode in self._op_mode.available_modes:
-            await self._connector.put(self._op_mode.uri, new_mode)
-            self._op_mode.set_new_operation_mode(new_mode)
-            return new_mode
-        _LOGGER.warning(
-            "You wanted to set %s, but it is not allowed %s",
-            new_mode,
-            self._op_mode.available_modes,
-        )
+        if self._op_mode.current_mode == new_mode:
+            await self._refresh_operation_mode()
+            if self._op_mode.current_mode == new_mode:
+                _LOGGER.debug("Operation mode of %s is already %s", self.name, new_mode)
+                return None
+            _LOGGER.debug(
+                "Cached operation mode of %s was stale, gateway reports %s",
+                self.name,
+                self._op_mode.current_mode,
+            )
+        result = await self._connector.put(self._op_mode.uri, new_mode)
+        if put_rejected(result):
+            _LOGGER.warning(
+                "Gateway did not confirm operation mode %s for %s", new_mode, self.name
+            )
+            return None
+        self._op_mode.set_new_operation_mode(new_mode)
+        return new_mode
 
     def _find_ha_mode(self, ha_mode):
         for v in self._hastates:
@@ -217,6 +263,14 @@ class Circuit(BasicCircuit):
         old_mode = self._op_mode.current_mode
         bosch_mode = self._op_mode.find_in_available_modes(self._find_ha_mode(ha_mode))
         new_mode = await self.set_operation_mode(bosch_mode)
+        if new_mode is None:
+            # Nothing was changed: the mode was already set, is not allowed
+            # or the gateway did not accept it.
+            return 0
+        if old_mode == new_mode:
+            # The cached mode was stale: the gateway was in another mode and
+            # has just been changed.
+            old_mode = None
         return await self.update_temp_after_ha_mode(old_setpoint, new_mode, old_mode)
 
     @property
