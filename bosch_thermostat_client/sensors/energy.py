@@ -80,7 +80,7 @@ class EnergySensor(Sensor):
         today = datetime.today()
         strf_today = today.strftime("%d-%m-%Y")
         if stop_time.date() > today.date() or start_time.date() > today.date():
-            _LOGGER.warn("Can't fetch data from the future! Exiting.")
+            _LOGGER.warning("Can't fetch data from the future! Exiting.")
             return output
         days_to_find = [
             (start_time + timedelta(x)).strftime("%d-%m-%Y")

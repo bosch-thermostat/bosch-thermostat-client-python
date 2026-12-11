@@ -52,7 +52,7 @@ class RecordingSensor(Sensor):
             time_interval = time.strftime("%Y-%m-%d")
             self._data[self.attr_id][RESULT][VALUE] = []
             if result_interval != time_interval:
-                _LOGGER.warn(
+                _LOGGER.warning(
                     "Different time returned by API than expected, exiting."
                 )
                 return

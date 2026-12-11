@@ -85,3 +85,24 @@ def test_none_sentinel_body_uses_timezone_aware_datetime():
     assert "datetime.now(timezone.utc)" in src, (
         "Body computation 'datetime.now(timezone.utc)' not found in recording.py"
     )
+
+
+def test_process_results_mismatched_interval_logs_warning_without_deprecation(caplog):
+    """process_results must use _LOGGER.warning() rather than deprecated warn()."""
+    import logging
+
+    sensor = _make_sensor()
+    day = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with caplog.at_level(logging.WARNING):
+            sensor.process_results(
+                {"interval": "2026-11-01", "recording": [{"y": 10, "c": 1}]},
+                day,
+            )
+
+    assert any(
+        r.levelno == logging.WARNING and "Different time returned by API" in r.message
+        for r in caplog.records
+    )
