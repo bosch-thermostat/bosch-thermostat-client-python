@@ -201,7 +201,7 @@
       },
       "extraDhwDuration": {
         "id": "extraDhw/duration",
-        "name": "Extra hot water durtaion",
+        "name": "Extra hot water duration",
         "type": "number",
         "defaultStep": 1.0
       },
