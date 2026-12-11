@@ -82,7 +82,9 @@ class RecordingSensor(Sensor):
             self._past_data = {}
             current_date = start_time
             while current_date < stop_time:
-                uri = self.build_uri(time=current_date)
+                day = current_date
+                current_date += timedelta(days=1)
+                uri = self.build_uri(time=day)
                 _LOGGER.debug("Requesting statistics for %s", uri)
                 data = await self._connector.get(uri)
                 _LOGGER.debug("Response for statistics %s: %s", uri, data)
@@ -90,7 +92,7 @@ class RecordingSensor(Sensor):
                     continue
                 if RECORDING in data:
                     for idx, recording in enumerate(data[RECORDING]):
-                        _d = current_date.replace(
+                        _d = day.replace(
                             hour=idx, minute=0, second=0, microsecond=0
                         )
                         val = (
@@ -105,7 +107,6 @@ class RecordingSensor(Sensor):
                                 "d": _d,
                                 VALUE: val,
                             }
-                current_date += timedelta(days=1)
             return self._past_data
 
     @property
