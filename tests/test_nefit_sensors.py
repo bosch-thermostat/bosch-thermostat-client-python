@@ -123,6 +123,13 @@ class NefitDatabaseTests(unittest.TestCase):
                 self.assertIn("boiler_indicator", sensors)
                 self.assertIn("boiler_status_code", sensors)
 
+    def test_nefit_022200_extra_dhw_duration_name(self):
+        db = load_json(DB_DIR / "nefit" / "022200.json")
+        self.assertEqual(
+            db["dhwCircuits"]["switches"]["extraDhwDuration"]["name"],
+            "Extra hot water duration",
+        )
+
 
 def xmpp_connector_answering_404():
     """A real NEFIT connector whose gateway answers every GET with a 404."""
