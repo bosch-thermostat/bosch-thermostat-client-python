@@ -85,3 +85,49 @@ def test_none_sentinel_body_uses_timezone_aware_datetime():
     assert "datetime.now(timezone.utc)" in src, (
         "Body computation 'datetime.now(timezone.utc)' not found in recording.py"
     )
+
+
+@pytest.mark.asyncio
+async def test_fetch_range_advances_when_gateway_returns_empty_data():
+    """fetch_range must advance past days with empty responses instead of looping."""
+    import asyncio
+    from datetime import timedelta
+
+    day1 = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
+    day2 = day1 + timedelta(days=1)
+    stop = day1 + timedelta(days=2)
+
+    connector = AsyncMock()
+    connector.get = AsyncMock(
+        side_effect=[
+            {},
+            {"recording": [{"y": 20, "c": 2}]},
+        ]
+    )
+    sensor = _make_sensor(connector=connector)
+
+    result = await asyncio.wait_for(sensor.fetch_range(day1, stop), timeout=1.0)
+
+    assert connector.get.await_count == 2
+    assert result == {
+        day2: {"d": day2, "value": 10.0},
+    }
+
+
+@pytest.mark.asyncio
+async def test_fetch_range_terminates_when_all_days_empty():
+    """fetch_range returns empty dict when every requested day returns None or {}."""
+    import asyncio
+    from datetime import timedelta
+
+    start = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
+    stop = start + timedelta(days=3)
+
+    connector = AsyncMock()
+    connector.get = AsyncMock(side_effect=[None, {}, None])
+    sensor = _make_sensor(connector=connector)
+
+    result = await asyncio.wait_for(sensor.fetch_range(start, stop), timeout=1.0)
+
+    assert connector.get.await_count == 3
+    assert result == {}
