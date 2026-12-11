@@ -60,7 +60,7 @@ class EasycontrolGateway(BaseGateway):
         if password:
             access_key = self._access_token
         if session_type == HTTP:
-            _LOGGER.warn("I'm using HTTP connector. It's probably debug session!")
+            _LOGGER.warning("I'm using HTTP connector. It's probably debug session!")
             easycontrol_connector = HttpConnector
         else:
             easycontrol_connector = EasycontrolConnector

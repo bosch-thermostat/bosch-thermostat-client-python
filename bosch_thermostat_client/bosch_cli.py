@@ -267,7 +267,7 @@ async def scan(
     elif session_type == HTTP:
         session = aiohttp.ClientSession()
         if device.upper() != IVT:
-            _LOGGER.warn(
+            _LOGGER.warning(
                 "You're using HTTP protocol, but your device probably doesn't support it. Check for mistakes!"
             )
     else:
@@ -335,7 +335,7 @@ async def query(
     elif session_type == HTTP:
         session = aiohttp.ClientSession()
         if device.upper() != IVT:
-            _LOGGER.warn(
+            _LOGGER.warning(
                 "You're using HTTP protocol, but your device probably doesn't support it. Check for mistakes!"
             )
     else:
@@ -407,7 +407,7 @@ async def put(
     elif session_type == HTTP:
         session = aiohttp.ClientSession()
         if device.upper() != IVT:
-            _LOGGER.warn(
+            _LOGGER.warning(
                 "You're using HTTP protocol, but your device probably doesn't support it. Check for mistakes!"
             )
     else:
