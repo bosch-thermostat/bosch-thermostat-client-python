@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from time import monotonic as _monotonic
 
 from slixmpp import Iq
 from slixmpp.exceptions import IqError, IqTimeout
@@ -43,6 +44,11 @@ _HEADER_LINE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:")
 _STATUS_2XX = re.compile(r"HTTP/1\.[0-1] 2\d\d")
 _STATUS_ERROR = re.compile(r"HTTP/1\.[0-1] [45]\d\d")
 _STATUS_NOT_FOUND = re.compile(r"HTTP/1\.[0-1] 404\b")
+
+TIMEOUT_BACKOFF_THRESHOLD = 3
+TIMEOUT_BACKOFF_BASE_SECONDS = 300.0
+TIMEOUT_BACKOFF_MAX_SECONDS = 3600.0
+TIMEOUT_BACKOFF_ALIVE_WINDOW_SECONDS = 180.0
 
 
 @dataclass
@@ -101,6 +107,10 @@ class XMPPBaseConnector:
         self._put_locks: dict = {}
         self._request_lock = asyncio.Lock()
         self._count = 0
+        self._last_success_time: float = 0.0
+        self._last_success_path: str | None = None
+        self._path_timeouts: dict[str, int] = {}
+        self._path_backoff_until: dict[str, float] = {}
 
     def _auth(self, success: bool) -> None:
         """Called after authentication.
@@ -191,6 +201,10 @@ class XMPPBaseConnector:
         """
         self.connected_event.clear()
         self._auth_success = False
+        self._last_success_time = 0.0
+        self._last_success_path = None
+        self._path_timeouts.clear()
+        self._path_backoff_until.clear()
         # Fail in-flight futures immediately rather than waiting for REQUEST_TIMEOUT
         if self._pending:
             # Mark the highest pending seq as timed out so we ignore late responses
@@ -221,37 +235,128 @@ class XMPPBaseConnector:
     def _build_message(self, method, path, data=None, seq_no=0):
         pass
 
+    def _record_success(self, path: str) -> None:
+        """Record a successful response and clear any timeout backoff for path."""
+        self._last_success_time = _monotonic()
+        self._last_success_path = path
+        self._path_timeouts.pop(path, None)
+        self._path_backoff_until.pop(path, None)
+
+    def _gateway_recently_responsive(self, now: float, path: str) -> bool:
+        """Return True if another path succeeded recently on this connection."""
+        return (
+            self._last_success_time > 0.0
+            and self._last_success_path != path
+            and (now - self._last_success_time) <= TIMEOUT_BACKOFF_ALIVE_WINDOW_SECONDS
+        )
+
     async def get(self, path):
+        now = _monotonic()
+        backoff_until = self._path_backoff_until.get(path)
+        gateway_responsive = self._gateway_recently_responsive(now, path)
+        if backoff_until is not None and now < backoff_until and gateway_responsive:
+            _LOGGER.debug(
+                "Skipping XMPP request for %s during timeout backoff (%.0fs remaining)",
+                path,
+                backoff_until - now,
+            )
+            raise DeviceException(
+                f"XMPP request for {path} skipped during timeout backoff"
+            )
+
+        is_backed_off_probe = (
+            self._path_timeouts.get(path, 0) >= TIMEOUT_BACKOFF_THRESHOLD
+            and gateway_responsive
+        )
+        attempts = 1 if is_backed_off_probe else 2
+
         _LOGGER.debug("Sending GET request to %s by %s", path, id(self))
-        for attempt in range(2):
+        for attempt in range(attempts):
             try:
                 data = await self._request(method=GET, path=path)
                 if data:
-                    _LOGGER.debug("Response to GET request %s: %s", path, json.dumps(data))
+                    self._record_success(path)
+                    _LOGGER.debug(
+                        "Response to GET request %s: %s", path, json.dumps(data)
+                    )
                     return data
             except (asyncio.TimeoutError, MsgException) as err:
-                _LOGGER.debug("XMPP request error for %s (attempt %d): %s", path, attempt + 1, err)
-                if attempt == 1:
+                _LOGGER.debug(
+                    "XMPP request error for %s (attempt %d): %s",
+                    path,
+                    attempt + 1,
+                    err,
+                )
+                if attempt == attempts - 1:
+                    is_timeout = isinstance(
+                        err, (asyncio.TimeoutError, DeviceConnectionError)
+                    )
+                    if is_timeout:
+                        now = _monotonic()
+                        if self._gateway_recently_responsive(now, path):
+                            failures = self._path_timeouts.get(path, 0) + 1
+                            self._path_timeouts[path] = failures
+                            if failures >= TIMEOUT_BACKOFF_THRESHOLD:
+                                delay = min(
+                                    TIMEOUT_BACKOFF_BASE_SECONDS
+                                    * (2 ** (failures - TIMEOUT_BACKOFF_THRESHOLD)),
+                                    TIMEOUT_BACKOFF_MAX_SECONDS,
+                                )
+                                self._path_backoff_until[path] = now + delay
+                                if (
+                                    failures == TIMEOUT_BACKOFF_THRESHOLD
+                                    and "/devices" not in path
+                                    and "productLookup" not in path
+                                ):
+                                    _LOGGER.warning(
+                                        "XMPP request for %s timed out %d consecutive "
+                                        "times while gateway is responsive; backing off "
+                                        "for %ds",
+                                        path,
+                                        failures,
+                                        int(delay),
+                                    )
+                                else:
+                                    _LOGGER.debug(
+                                        "XMPP request for %s timed out during backoff "
+                                        "probe (failures=%d); next retry in %ds",
+                                        path,
+                                        failures,
+                                        int(delay),
+                                    )
+                                raise DeviceException(
+                                    f"XMPP request error for {path} after {attempts} "
+                                    f"attempts (backed off for {int(delay)}s): {err}"
+                                ) from err
+
                     if "/devices" in path or "productLookup" in path:
-                        _LOGGER.debug("XMPP request for %s failed after 2 attempts (expected for some models)", path)
+                        _LOGGER.debug(
+                            "XMPP request for %s failed after %d attempts "
+                            "(expected for some models)",
+                            path,
+                            attempts,
+                        )
                     elif _STATUS_NOT_FOUND.match(str(err)):
                         # The endpoint does not exist on this firmware. The
                         # caller decides how loudly to report it.
                         _LOGGER.debug(
-                            "XMPP request for %s failed after 2 attempts: not found",
+                            "XMPP request for %s failed after %d attempts: not found",
                             path,
+                            attempts,
                         )
                     else:
-                        _LOGGER.warning("XMPP request for %s failed after 2 attempts", path)
+                        _LOGGER.warning(
+                            "XMPP request for %s failed after %d attempts",
+                            path,
+                            attempts,
+                        )
                     # Preserve "the device was unreachable" across the retry, so
                     # a consumer can tell it apart from a gateway that answered.
                     error_type = (
-                        DeviceConnectionError
-                        if isinstance(err, (asyncio.TimeoutError, DeviceConnectionError))
-                        else DeviceException
+                        DeviceConnectionError if is_timeout else DeviceException
                     )
                     raise error_type(
-                        f"XMPP request error for {path} after 2 attempts: {err}"
+                        f"XMPP request error for {path} after {attempts} attempts: {err}"
                     ) from err
             except EncryptionException as err:
                 # Never leaves the connector: callers guard against DeviceException.
@@ -320,6 +425,8 @@ class XMPPBaseConnector:
                 async with asyncio.timeout(timeout):
                     data = await asyncio.shield(future)
                 _LOGGER.debug("XMPP request for %s (Seq: %d) returned success", path, seq_no)
+                if data:
+                    self._record_success(path)
 
                 return data
             except IqError as e:
